@@ -1,0 +1,26 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Secrets: never commit real env files
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output (none today, but keep them out if added later)
+node_modules/
+dist/
+build/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Local tooling
+.claude/
+graphify-out/
