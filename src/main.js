@@ -1,0 +1,187 @@
+// Entry point: builds the screen and wires the index, the sky and the sound together.
+import { HELLO_INDEX, entries as rawEntries } from "./content.js";
+import { createFigure } from "./figure/logo.js";
+import { bindInput } from "./input.js";
+import { helloHeight, helloInset, isPhone } from "./layout.js";
+import { createSky } from "./sky/sky.js";
+import { sound as getSound } from "./sound/engine.js";
+import { createStore } from "./state.js";
+import { createBackdrop } from "./ui/backdrop.js";
+import { el } from "./ui/dom.js";
+import { createGround } from "./ui/ground.js";
+import { createHeader } from "./ui/header.js";
+import { createHello } from "./ui/hello.js";
+import { tileImage } from "./ui/icons.js";
+import { createIndexNav } from "./ui/index-nav.js";
+import { createPanel } from "./ui/panel.js";
+import { renderReadableCopy } from "./ui/readable.js";
+
+const MIN_LOADER_MS = 800;
+const MAX_LOADER_MS = 5000;
+const FONT_WAIT_MS = 1500;
+const GROUND_PAINT_DELAY_MS = 1500;
+// Room the sign-off, people cards and gaps need under the chat on a phone.
+const PHONE_CHAT_RESERVE = 248;
+
+const app = document.getElementById("app");
+const loader = app.querySelector(".loader");
+
+// Film grain: a small tile of noise, laid over the sky to soften the gradient.
+function grainImage() {
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const context = canvas.getContext("2d");
+  if (!context) return "none";
+  const image = context.createImageData(size, size);
+  for (let i = 0; i < size * size; i++) {
+    const value = 104 + Math.random() * 56;
+    image.data[i * 4] = image.data[i * 4 + 1] = image.data[i * 4 + 2] = value;
+    image.data[i * 4 + 3] = 255;
+  }
+  context.putImageData(image, 0, 0);
+  return `url(${canvas.toDataURL("image/png")})`;
+}
+
+function syncLayoutVars() {
+  app.style.setProperty("--hello-height", `${helloHeight()}px`);
+  app.style.setProperty("--hello-inset", `${helloInset()}px`);
+  const chatLimit = isPhone() ? `${helloHeight() - PHONE_CHAT_RESERVE}px` : "none";
+  app.style.setProperty("--chat-max-height", chatLimit);
+}
+
+async function boot() {
+  app.style.setProperty("--grain", grainImage());
+  syncLayoutVars();
+  loader.querySelector(".loader__mark").append(createFigure({ playing: true, step: 40, label: "Loading" }).element);
+
+  // Letter tiles are drawn with the site font, so give it a moment to arrive.
+  await Promise.race([
+    document.fonts.load('600 100px "Host Grotesk"'),
+    new Promise((resolve) => window.setTimeout(resolve, FONT_WAIT_MS)),
+  ]).catch(() => {});
+
+  const entries = rawEntries.map((entry) => ({
+    ...entry,
+    iconUrl: entry.work ? (entry.work.icon ?? tileImage(entry.work.tile)) : null,
+  }));
+  const drawings = entries.map((entry) =>
+    entry.drawing.kind === "icon" ? { ...entry.drawing, src: entry.iconUrl } : entry.drawing,
+  );
+
+  const store = createStore(entries.length);
+  const sound = getSound();
+
+  const ground = createGround();
+  const backdrop = createBackdrop();
+  const canvas = el("canvas", { class: "sky", "aria-hidden": "true" });
+  const header = createHeader({ store, sound });
+  const nav = createIndexNav({ entries, store, sound });
+  const panel = createPanel({ entries, sound });
+  const hello = createHello({ sound });
+
+  const stageGap = el(
+    "div",
+    { class: "dock__stage" },
+    el("div", { class: "swipe", "data-clear": true }, [
+      el("span", { class: "swipe__track", "aria-hidden": "true" }, el("span", { class: "swipe__dot" })),
+      el("p", { text: "Swipe or tap to explore" }),
+    ]),
+  );
+  const dock = el("div", { class: "dock" }, [
+    el("div", { class: "dock__space" }),
+    stageGap,
+    el("div", { class: "dock__bottom" }, [panel.element, nav.element]),
+  ]);
+
+  app.prepend(
+    ground.element,
+    backdrop.element,
+    el("div", { class: "grain grain--under" }),
+    canvas,
+    el("div", { class: "grain grain--over" }),
+    header.element,
+    dock,
+    el("p", { class: "hint", "data-clear": true, text: "Scroll, or use ↑ ↓" }),
+    hello.element,
+  );
+  renderReadableCopy(document.getElementById("content"));
+
+  let skyReady = false;
+  let waitedEnough = false;
+  let revealed = false;
+  const sky = createSky(canvas, {
+    drawings,
+    helloHeight,
+    onReady: () => {
+      skyReady = true;
+      reveal();
+    },
+  });
+
+  function reveal() {
+    if (revealed || !skyReady || !waitedEnough) return;
+    revealed = true;
+    loader.classList.add("loader--out");
+    app.dataset.revealed = "true";
+    sky.reveal();
+    window.setTimeout(() => loader.remove(), 700);
+  }
+  window.setTimeout(() => {
+    waitedEnough = true;
+    reveal();
+  }, MIN_LOADER_MS);
+  window.setTimeout(() => {
+    skyReady = true;
+    reveal();
+  }, MAX_LOADER_MS);
+
+  function render(index) {
+    const entry = entries[index];
+    const onHello = index === HELLO_INDEX;
+    const showBackdrop = !onHello && !entry.sky;
+    app.dataset.hello = String(onHello);
+    nav.setActive(index);
+    // The panel keeps the last entry's words while it fades out behind the hello screen.
+    panel.show(onHello ? entries[HELLO_INDEX - 1] : entry);
+    backdrop.show(entry, showBackdrop);
+    header.setHello(onHello);
+    sky.setActive(index);
+    sky.setHorizon(onHello ? 1 - helloHeight() / window.innerHeight : 1);
+    sky.setSkyAlpha(showBackdrop ? 0 : 1);
+    if (onHello) ground.paint();
+  }
+
+  store.subscribe((index, previous) => {
+    render(index);
+    if (index === HELLO_INDEX || previous === HELLO_INDEX) sound.air(index === HELLO_INDEX);
+    else sound.tickAt(nav.activeButton());
+    sound.sparkle();
+  });
+  store.onFirstMove(() => {
+    app.dataset.moved = "true";
+  });
+
+  // On phones the figure lives in the gap above the dock; tell the sky where that is.
+  const reportStage = () => {
+    if (!isPhone()) {
+      sky.setStage(null);
+      return;
+    }
+    const rect = stageGap.getBoundingClientRect();
+    sky.setStage({ top: Math.round(rect.top), bottom: Math.round(rect.bottom) });
+  };
+  new ResizeObserver(reportStage).observe(stageGap);
+  window.addEventListener("resize", () => {
+    syncLayoutVars();
+    reportStage();
+    render(store.index);
+  });
+
+  render(store.index);
+  reportStage();
+  bindInput(store);
+  window.setTimeout(() => ground.paint(), GROUND_PAINT_DELAY_MS);
+}
+
+boot();
